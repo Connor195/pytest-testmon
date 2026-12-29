@@ -709,9 +709,12 @@ class TestmonSelect:  # pylint: disable=too-many-instance-attributes
 
     @pytest.hookimpl(trylast=True)
     def pytest_sessionfinish(self, session, exitstatus):
+        # With selection disabled, an empty run belongs to pytest (e.g. -k or -m).
         if (
-            self.deselected_tests or self.deselected_files or self._deselected
-        ) and exitstatus == ExitCode.NO_TESTS_COLLECTED:
+            exitstatus == ExitCode.NO_TESTS_COLLECTED
+            and self.config.testmon_config.select
+            and (self.deselected_tests or self.deselected_files or self._deselected)
+        ):
             session.exitstatus = ExitCode.OK
 
     @pytest.hookimpl(trylast=True)

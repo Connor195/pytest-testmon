@@ -938,6 +938,14 @@ class TestmonDeselect(object):
         result = local_remote.runpytest_inprocess("--testmon")
         assert result.ret == 0
 
+    @pytest.mark.parametrize("option", ["-k", "-m"])
+    def test_status_code_empty_pytest_filter(self, local_remote, option):
+        local_remote.makepyfile(test_a="def test_add(): pass")
+        local_remote.runpytest_inprocess("--testmon").assert_outcomes(passed=1)
+
+        result = local_remote.runpytest_inprocess("--testmon", option, "no_match")
+        assert result.ret == pytest.ExitCode.NO_TESTS_COLLECTED
+
     def test_simple_change_1_of_2(self, local_remote):
         local_remote.makepyfile(
             test_a="""
