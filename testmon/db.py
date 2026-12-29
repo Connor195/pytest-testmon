@@ -113,7 +113,16 @@ def connection_options(connection):
 
 
 def check_data_version(connection, datafile, data_version):
-    stored_data_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    try:
+        stored_data_version = connection.execute("PRAGMA user_version").fetchone()[0]
+    except sqlite3.DatabaseError as exc:
+        connection.close()
+        if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_NOTADB:
+            raise
+        raise TestmonDbException(
+            f"Not a SQLite database: {datafile}. Check TESTMON_DATAFILE or "
+            "choose a new cache path. The original file was left in place."
+        ) from exc
 
     if int(stored_data_version) == data_version:
         return connection, False

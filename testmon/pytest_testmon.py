@@ -18,6 +18,7 @@ from _pytest.config import ExitCode, Config
 from _pytest.terminal import TerminalReporter
 
 from testmon.configure import TmConf
+from testmon.db import TestmonDbException
 
 from testmon.testmon_core import (
     TestmonCollector,
@@ -319,7 +320,7 @@ def pytest_configure(config):
         try:
             init_testmon_data(config)
             register_plugins(config, tm_conf.select, tm_conf.collect, cov_plugin)
-        except TestmonException as error:
+        except (TestmonException, TestmonDbException) as error:
             pytest.exit(str(error))
 
 
