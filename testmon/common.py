@@ -8,10 +8,16 @@ try:
     import importlib.metadata
 
     def get_system_packages_raw():
-        return (
-            (pkg.metadata["Name"], pkg.version)
-            for pkg in importlib.metadata.distributions()
-        )
+        default_version = importlib.metadata.Distribution.version
+        for pkg in importlib.metadata.distributions():
+            metadata = pkg.metadata
+            # Distribution.version reads and parses metadata again. Preserve
+            # custom providers that implement their own version property.
+            if getattr(type(pkg), "version", None) is default_version:
+                version = metadata["Version"]
+            else:
+                version = pkg.version
+            yield metadata["Name"], version
 
 except ImportError:
     # Python < 3.7
