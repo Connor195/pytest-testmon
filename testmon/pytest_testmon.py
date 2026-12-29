@@ -455,6 +455,7 @@ class TestmonCollect:
         result = yield
 
         if call.when == "teardown":
+            self.testmon.add_shared_fixtures(item)
             report = result.get_result()
             report.nodes_files_lines = self.testmon.get_batch_coverage_data()
             report.nodes_imports = self.testmon.nodes_imports(report.nodes_files_lines)

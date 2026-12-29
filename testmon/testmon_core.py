@@ -58,7 +58,8 @@ from testmon.stores import (  # pylint: disable=unused-import
 
 # Bump when results from an earlier collector can lack a required dependency.
 # 2: name blocks. A test depends on the blocks of the names it reads, also in other modules.
-FINGERPRINT_VERSION = 2
+# 3: every consumer depends on the definition of shared fixtures.
+FINGERPRINT_VERSION = 3
 
 TEST_BATCH_SIZE = 250
 
@@ -85,6 +86,10 @@ def own_line(item, rootdir):
         code = function.__code__
     except Exception:  # pylint: disable=broad-except
         return None  # not a Python function: a doctest, an item of a plugin
+    return function_line(code, rootdir)
+
+
+def function_line(code, rootdir):
     lines = [line for _, line in dis.findlinestarts(code) if line]
     filename = cached_relpath(code.co_filename, rootdir)
     if not lines or filename.startswith("../") or not is_python_file(filename):
@@ -899,6 +904,30 @@ def force_context_capable_core(cov: Coverage):
         pass
 
 
+def shared_fixture_defs(item):
+    """Yield reused definitions, following only explicit same-name dependencies."""
+    request = getattr(item, "_request", None)
+    chains = getattr(request, "_arg2fixturedefs", {})
+    scopes = getattr(getattr(item, "callspec", None), "_arg2scope", {})
+    for name, fixture in getattr(request, "_fixture_defs", {}).items():
+        # Parametrization can change the effective scope of an indirect fixture.
+        scope = scopes.get(name)
+        override = getattr(scope, "value", scope)
+        chain = chains.get(name) or ()
+        index = len(chain) - 1
+        while True:
+            declared = getattr(fixture, "scope", "function")
+            if (override or declared) != "function":
+                yield fixture
+            # A complete replacement must not inherit unused parent definitions.
+            if index < 1 or chain[index] is not fixture:
+                break
+            if name not in getattr(fixture, "argnames", ()):
+                break
+            index -= 1
+            fixture = chain[index]
+
+
 class TestmonCollector:
     coverage_stack: [Coverage] = []
 
@@ -928,7 +957,8 @@ class TestmonCollector:
         self._test_name = None
         self._next_test_name = None
         self.batched_test_names = set()
-        self._own_lines = {}
+        self._own_lines = defaultdict(list)
+        self._fixture_locations = {}
         self.check_stack = []
         self.is_started = False
         self._interrupted_at = None
@@ -1026,7 +1056,7 @@ class TestmonCollector:
         """own: (file, line) in the body of the test's function, see own_line."""
         self._next_test_name = next_test_name
         if own:
-            self._own_lines[test_name] = own
+            self._own_lines[test_name].append(own)
 
         self.batched_test_names.add(test_name)
         if self.cov is None:
@@ -1036,6 +1066,23 @@ class TestmonCollector:
         self._test_name = test_name
         self.cov.switch_context(test_name)
         self.check_stack = TestmonCollector.coverage_stack.copy()
+
+    def add_shared_fixtures(self, item):
+        # Only the first consumer executes a shared fixture. Record its definition
+        # on every consumer, including those served from pytest's fixture cache.
+        for fixture in shared_fixture_defs(item):
+            code = getattr(getattr(fixture, "func", None), "__code__", None)
+            if code is None:
+                continue
+            if code not in self._fixture_locations:
+                try:
+                    location = function_line(code, self.rootdir)
+                except ValueError:  # e.g. third-party fixture on another Windows drive
+                    location = None
+                self._fixture_locations[code] = location
+            location = self._fixture_locations[code]
+            if location:
+                self._own_lines[item.nodeid].append(location)
 
     def discard_current(self):
         self._interrupted_at = self._test_name
@@ -1134,9 +1181,8 @@ class TestmonCollector:
         for test_name in self.batched_test_names:
             if home_file(test_name) not in nodes_files_lines.setdefault(test_name, {}):
                 nodes_files_lines[test_name].setdefault(home_file(test_name), {1})
-            own = self._own_lines.pop(test_name, None)
-            if own:
-                nodes_files_lines[test_name].setdefault(own[0], set()).add(own[1])
+            for filename, lineno in self._own_lines.pop(test_name, ()):
+                nodes_files_lines[test_name].setdefault(filename, set()).add(lineno)
         return nodes_files_lines, files_lines
 
     def close(self):

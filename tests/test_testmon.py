@@ -2878,6 +2878,88 @@ class TestFunctionBlocks:
         result = local_remote.runpytest_inprocess("--testmon")
         result.assert_outcomes(errors=1)
 
+    @pytest.mark.parametrize("scope", ["module", "session"])
+    def test_shared_fixture_consumers(self, local_remote, scope):
+        conftest = f"""
+            import pytest
+
+            @pytest.fixture(scope="{scope}")
+            def rate():
+                return 1
+        """
+        local_remote.makepyfile(
+            conftest=conftest,
+            test_a="""
+                import pytest
+
+                @pytest.mark.parametrize("minimum", [0, 1, 2, 3])
+                def test_rate(rate, minimum):
+                    assert rate >= minimum - 2
+
+                def test_unrelated():
+                    pass
+            """,
+        )
+        local_remote.runpytest_inprocess("--testmon").assert_outcomes(passed=5)
+        changepyfile(
+            local_remote.testdir, conftest=conftest.replace("return 1", "return 0")
+        )
+        result = local_remote.runpytest_inprocess("--testmon")
+        result.assert_outcomes(
+            passed=3, failed=1, deselected=0 if local_remote.name == "xdist" else 1
+        )
+
+    @pytest.mark.parametrize("mode", ["indirect", "parent", "shadow"])
+    def test_overridden_fixture_dependencies(self, local_remote, mode):
+        conftest = """
+            import pytest
+
+            @pytest.fixture(scope="session")
+            def rate():
+                return 1
+        """
+        prefix = '@pytest.fixture(scope="session")\ndef rate(rate):\n    return rate\n'
+        if mode == "shadow":
+            prefix = prefix.replace("rate(rate)", "rate()").replace(
+                "return rate", "return 1"
+            )
+        if mode == "indirect":
+            conftest = """
+                import pytest
+
+                @pytest.fixture
+                def rate(request):
+                    return request.param
+            """
+            prefix = (
+                '@pytest.mark.parametrize("rate", [1], indirect=True, scope="module")\n'
+            )
+
+        tests = """
+            @pytest.mark.parametrize("minimum", [0, 1, 2, 3])
+            def test_rate(rate, minimum):
+                assert rate * 3 >= minimum
+
+            def test_unrelated():
+                pass
+        """
+        local_remote.makepyfile(
+            conftest=conftest,
+            test_rates="import pytest\n" + prefix + textwrap.dedent(tests).lstrip(),
+        )
+        local_remote.runpytest_inprocess("--testmon").assert_outcomes(passed=5)
+        changed = conftest.replace("return 1", "return 0").replace(
+            "return request.param", "return 0"
+        )
+        changepyfile(local_remote.testdir, conftest=changed)
+        result = local_remote.runpytest_inprocess("--testmon")
+        affected = mode != "shadow"
+        result.assert_outcomes(
+            passed=int(affected),
+            failed=3 if affected else 0,
+            deselected=int(affected and local_remote.name != "xdist"),
+        )
+
     def test_fixture_made_autouse(self, local_remote):
         test_a = textwrap.dedent(
             """
